@@ -1,0 +1,8 @@
+# The official Anthropic SDK — how our Python code talks to Claude.
+anthropic
+
+# Reads the ANTHROPIC_API_KEY from a local .env file so we never hardcode secrets.
+python-dotenv
+
+# Reads .xlsx bank exports (Excel). CSV needs no extra library.
+openpyxl

@@ -1,0 +1,14 @@
+# Secrets — NEVER commit your API key
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Your real bank data — keep it private
+data/private/
+
+# Output files
+output/
