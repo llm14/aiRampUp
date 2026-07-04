@@ -13,10 +13,11 @@ Backend only, no frontend.
 | Stage | Concept | What changes |
 |-------|---------|--------------|
 | **1. Single LLM call** ✅ | API calls, prompting, **structured output** | One call: transactions in → categories out. *Your code* is in control. |
-| **2. Instructions** | **Instructions** — the editable "how to behave" layer | Pull the hard-coded system prompt out into an `instructions.md`; experiment with how wording changes results. |
-| **3. Tools** | **Tool use** — Claude calls *your* functions | Give Claude tools (e.g. custom category rules, save results). |
-| **4. Agent** | **Agents** — an LLM in a loop that decides what to do | Claude drives the whole flow itself. |
-| **5. Skills** | **Skills** — packaged, reusable expertise | Bundle the categorization know-how as a loadable skill (loaded on demand). |
+| **2. Instructions** ✅ | **Instructions** — the editable "how to behave" layer | System prompt lives in `instructions.md`; edit it to change behavior, no code. |
+| **3. Tools** ✅ | **Tool use** — Claude calls *your* functions | `lookup_category_rule` lets Claude consult your personal rules (`rules.json`) mid-request — "Claude acts". |
+| **4. MCP** | **MCP** — serve tools/data from a reusable *server*, not inside your app | A stateful "finance-memory" MCP server (SQLite) stores categorized runs and answers spending questions across statements; the *same* server can plug into other clients (e.g. Claude Desktop). |
+| **5. Agent** | **Agents** — an LLM in a loop that decides what to do | Claude drives the whole flow itself. |
+| **6. Skills** | **Skills** — packaged, reusable expertise | Bundle the categorization know-how as a loadable skill (loaded on demand). |
 
 **Four building blocks, side by side** (the core thing to internalize):
 
@@ -26,6 +27,12 @@ Backend only, no frontend.
 | **Tools** | Actions the model can *take* | Definitions yes; used when needed |
 | **Skills** | Expertise loaded *on demand* | No — pulled in only when relevant |
 | **Agent** | The *loop* that ties it all together | — |
+
+**Where MCP fits (Stage 4):** MCP is *not* a fifth building block — it's a standard
+way to **deliver** tools and data from a separate, reusable server instead of
+embedding them in your app. Our Stage 3 tool lived inside `categorize.py`; the MCP
+stage moves a richer capability (persistent spending history) into a standalone
+server that this app *and* other clients can share.
 
 > **Workflow vs. agent (the key idea):** In Stage 1, *your code* decides every
 > step — Claude only fills in categories. That is a **workflow**, not an agent.
@@ -77,8 +84,10 @@ aiRampUp/
 ├── README.md                    # this file
 ├── requirements.txt             # Python dependencies
 ├── .env.example                 # template for your API key (copy to .env)
+├── instructions.md              # Stage 2: the editable instructions layer (system prompt)
+├── rules.json                   # Stage 3: your personal category rules (the tool's data)
 ├── data/
 │   └── sample_statement.csv     # synthetic test data (fake transactions)
 └── src/
-    └── categorize.py            # Stage 1: the single-call categorizer
+    └── categorize.py            # the categorizer (Stages 1-3)
 ```

@@ -20,4 +20,10 @@ Rules:
 - If nothing fits, use "Other".
 - Keep each "reason" to a short phrase (a few words).
 
+You have a tool called `lookup_category_rule`. For each transaction, call it with
+the transaction description to check whether the user has a personal rule for that
+merchant. If it returns a category, use that category — the user's personal rules
+override your own judgment. If it returns "no personal rule", categorize using the
+rules above and your own knowledge.
+
 Return every transaction you were given, in the same order.

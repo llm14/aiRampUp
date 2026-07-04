@@ -1,20 +1,25 @@
 """
-Stages 1-2 — Categorize bank transactions with Claude.
+Stages 1-3 — Categorize bank transactions with Claude.
 
-This is NOT an agent. It is plain code that makes ONE call to Claude. Your code
-stays in control the whole time and follows a fixed script:
+This is still NOT an agent. Your code controls the flow. But in Stage 3 the model
+can call a TOOL (a function you provide) mid-request, so one categorization may
+take a few API round-trips in a bounded loop that YOUR code drives.
 
-  1. Read a bank statement (CSV or XLSX) from disk into a list of transactions.
+  1. Read a bank statement (CSV or XLSX) into a list of transactions.
   2. Load the INSTRUCTIONS layer (instructions.md) that tells Claude how to behave.
-  3. Send the transactions to Claude in ONE request and get back STRUCTURED data.
+  3. Ask Claude to categorize. Claude may call the lookup_category_rule TOOL to
+     check the user's personal rules (rules.json); your code runs it and hands the
+     result back. Loop until Claude returns the final STRUCTURED data.
   4. Print a summary.
 
 Concepts this file teaches:
   - Calling the Claude API with the official `anthropic` SDK.
   - Structured outputs (forcing Claude to answer in a shape your code can trust).
-  - Instructions (Stage 2): the "how to behave" guidance is NOT hard-coded here.
-    It lives in ../instructions.md and is sent to Claude as the system prompt.
-    Edit that file to change behavior without touching any code.
+  - Instructions (Stage 2): "how to behave" guidance lives in ../instructions.md.
+  - Tools (Stage 3): Claude can CALL your functions. Here, lookup_category_rule
+    lets Claude consult the user's personal rules (rules.json) that it could not
+    otherwise know. Tools = "Claude acts", not just "Claude answers". Note that
+    tools alone do NOT make an agent — your code still drives the loop.
 
 Run it (SAFE BY DEFAULT — no real call, no cost, unless you ask for it):
     python src/categorize.py               # MOCK: fake the model, free, no key
@@ -33,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 from collections import defaultdict
 from pathlib import Path
@@ -54,6 +60,13 @@ MODEL = "claude-opus-4-8"
 # is sent to Claude as the system prompt. Editing that text file changes behavior
 # with no code change. Resolved relative to this file so it works from any dir.
 INSTRUCTIONS_PATH = Path(__file__).resolve().parent.parent / "instructions.md"
+
+# The user's PERSONAL rules (Stage 3), consulted by the lookup_category_rule tool.
+# These capture facts only you know (e.g. a transfer that is really rent). Editable.
+RULES_PATH = Path(__file__).resolve().parent.parent / "rules.json"
+
+# Safety cap on the tool-use loop so a misbehaving run can't loop forever.
+MAX_TOOL_ITERATIONS = 10
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +178,64 @@ def parse_categories(instructions: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Step 2.5 — Tools (Stage 3).
+# A "tool" is a function you let Claude call. You describe it with a JSON schema
+# (TOOLS below); Claude decides WHEN to call it; your code runs it (run_tool) and
+# returns the result. The function runs on YOUR machine, not Anthropic's.
+# ---------------------------------------------------------------------------
+
+TOOLS = [
+    {
+        "name": "lookup_category_rule",
+        "description": (
+            "Look up the USER'S PERSONAL categorization rule for a transaction. "
+            "Personal rules capture facts only the user knows (e.g. that a "
+            "particular transfer is actually rent). Prefer a returned rule over "
+            "your own judgment. Returns a category name, or 'no personal rule'."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string",
+                    "description": "The transaction description to look up.",
+                }
+            },
+            "required": ["description"],
+        },
+    }
+]
+
+
+def load_user_rules() -> dict[str, str]:
+    """Read the user's personal rules from rules.json: {substring: category}."""
+    if not RULES_PATH.exists():
+        return {}
+    data = json.loads(RULES_PATH.read_text(encoding="utf-8"))
+    return {str(k).lower(): str(v) for k, v in data.items()}
+
+
+def lookup_category_rule(description: str) -> str:
+    """The tool's actual implementation. Runs locally, not on Anthropic's servers.
+
+    Both the real tool-use loop and the mock call this same function, so they
+    honor the user's personal rules identically.
+    """
+    desc = description.lower()
+    for substring, category in load_user_rules().items():
+        if substring in desc:
+            return category
+    return "no personal rule"
+
+
+def run_tool(name: str, tool_input: dict) -> str:
+    """Dispatch a tool call requested by Claude to the matching Python function."""
+    if name == "lookup_category_rule":
+        return lookup_category_rule(str(tool_input.get("description", "")))
+    return f"Unknown tool: {name}"
+
+
+# ---------------------------------------------------------------------------
 # Step 3 — Turn transactions into categorized results.
 # categorize()      -> the REAL Claude call
 # categorize_mock() -> the same flow, but keyword rules stand in for the model
@@ -180,36 +251,71 @@ def _build_user_message(transactions: list[dict]) -> str:
 
 
 def categorize(transactions: list[dict], instructions: str) -> CategorizationResult:
-    """The REAL call: Claude decides the categories."""
+    """The REAL call: Claude decides the categories, and may call our tool.
+
+    This is the tool-use LOOP. We keep calling the API; whenever Claude asks to
+    use a tool (stop_reason == "tool_use"), we run the matching Python function,
+    hand the result back, and continue — until Claude returns the final
+    structured answer. YOUR code drives this loop (that's why tools alone are
+    not yet an agent).
+    """
     # anthropic.Anthropic() automatically reads ANTHROPIC_API_KEY from the
     # environment (which load_dotenv put there from our .env file).
     from anthropic import Anthropic
 
     client = Anthropic()
 
-    # client.messages.parse() is the structured-output helper: we pass our
-    # Pydantic schema as output_format, and the SDK returns a validated object.
-    # `system=instructions` is the instructions layer loaded from instructions.md.
-    response = client.messages.parse(
-        model=MODEL,
-        max_tokens=16000,
-        system=instructions,
-        messages=[{"role": "user", "content": _build_user_message(transactions)}],
-        output_format=CategorizationResult,
+    messages: list[dict] = [
+        {"role": "user", "content": _build_user_message(transactions)}
+    ]
+
+    for _ in range(MAX_TOOL_ITERATIONS):
+        # Same structured-output call as before, now WITH tool definitions.
+        response = client.messages.parse(
+            model=MODEL,
+            max_tokens=16000,
+            system=instructions,
+            messages=messages,
+            tools=TOOLS,
+            output_format=CategorizationResult,
+        )
+
+        # Not a tool request -> this is the final structured answer. Done.
+        if response.stop_reason != "tool_use":
+            return response.parsed_output
+
+        # Claude wants to call one or more tools. Record its turn verbatim, run
+        # each requested tool, and return ALL results in a single user message.
+        messages.append({"role": "assistant", "content": response.content})
+        tool_results = []
+        for block in response.content:
+            if block.type == "tool_use":
+                output = run_tool(block.name, block.input)
+                tool_results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": block.id,  # must match the tool_use block
+                        "content": output,
+                    }
+                )
+        messages.append({"role": "user", "content": tool_results})
+
+    raise SystemExit(
+        f"Tool loop did not finish within {MAX_TOOL_ITERATIONS} iterations."
     )
-    return response.parsed_output
 
 
 def categorize_mock(transactions: list[dict], instructions: str) -> CategorizationResult:
-    """The MOCK: identical flow to categorize(), except keyword rules replace the
-    model's judgment. It still reads the instructions layer, so the categories it
-    may assign come from instructions.md — edit that file and the mock changes too.
-    The one and only thing it does NOT do is call Claude.
+    """The MOCK: identical flow to categorize(), except dumb logic replaces the
+    model's judgment. It still (a) reads the instructions layer for the allowed
+    categories and (b) consults the SAME personal rules via lookup_category_rule
+    that the real tool uses. The one and only thing it does NOT do is call Claude.
     """
     allowed = parse_categories(instructions)
 
-    # keyword -> category name. If a mapped category isn't in `allowed` (because
-    # you edited the list in instructions.md), we fall back to Other/last.
+    # keyword -> category name. Stands in for the model's world knowledge. If a
+    # mapped category isn't in `allowed` (because you edited instructions.md), we
+    # fall back to Other/last.
     keyword_map = {
         "continente": "Groceries", "pingo doce": "Groceries",
         "padaria": "Groceries", "mercado": "Groceries",
@@ -228,21 +334,31 @@ def categorize_mock(transactions: list[dict], instructions: str) -> Categorizati
     out = []
     for t in transactions:
         desc = t["description"].lower()
-        if t["amount"] > 0:
-            category = "Income" if "Income" in allowed else fallback
+
+        # 1) Personal rule first — the SAME tool function the real loop calls.
+        rule = lookup_category_rule(t["description"])
+        if rule != "no personal rule":
+            category, reason = rule, "(mock: personal rule)"
+        # 2) Otherwise, keyword rules stand in for the model's world knowledge.
+        elif t["amount"] > 0:
+            category, reason = "Income", "(mock: keyword rule)"
         else:
-            category = fallback
+            category, reason = fallback, "(mock: keyword rule)"
             for keyword, mapped in keyword_map.items():
                 if keyword in desc:
-                    category = mapped if mapped in allowed else fallback
+                    category = mapped
                     break
+
+        if category not in allowed:  # respect an edited category list
+            category = fallback
+
         out.append(
             CategorizedTransaction(
                 date=t["date"],
                 description=t["description"],
                 amount=t["amount"],
                 category=category,
-                reason="(mock: keyword rule)",
+                reason=reason,
             )
         )
     return CategorizationResult(transactions=out)
