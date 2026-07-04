@@ -13,9 +13,19 @@ Backend only, no frontend.
 | Stage | Concept | What changes |
 |-------|---------|--------------|
 | **1. Single LLM call** ✅ | API calls, prompting, **structured output** | One call: transactions in → categories out. *Your code* is in control. |
-| **2. Tools** | **Tool use** — Claude calls *your* functions | Give Claude tools (e.g. custom category rules, save results). |
-| **3. Agent** | **Agents** — an LLM in a loop that decides what to do | Claude drives the whole flow itself. |
-| **4. Skills** | **Skills** — packaged, reusable expertise | Bundle the categorization know-how as a loadable skill. |
+| **2. Instructions** | **Instructions** — the editable "how to behave" layer | Pull the hard-coded system prompt out into an `instructions.md`; experiment with how wording changes results. |
+| **3. Tools** | **Tool use** — Claude calls *your* functions | Give Claude tools (e.g. custom category rules, save results). |
+| **4. Agent** | **Agents** — an LLM in a loop that decides what to do | Claude drives the whole flow itself. |
+| **5. Skills** | **Skills** — packaged, reusable expertise | Bundle the categorization know-how as a loadable skill (loaded on demand). |
+
+**Four building blocks, side by side** (the core thing to internalize):
+
+| Concept | What it is | Always in context? |
+|---|---|---|
+| **Instructions** | Guidance on *how* to behave | Yes — sent every call |
+| **Tools** | Actions the model can *take* | Definitions yes; used when needed |
+| **Skills** | Expertise loaded *on demand* | No — pulled in only when relevant |
+| **Agent** | The *loop* that ties it all together | — |
 
 > **Workflow vs. agent (the key idea):** In Stage 1, *your code* decides every
 > step — Claude only fills in categories. That is a **workflow**, not an agent.
@@ -40,15 +50,21 @@ cp .env.example .env      # then edit .env
 
 ## Run
 
-```bash
-# Free — parses the sample file and prints it, no API call, no key needed:
-python src/categorize.py --dry-run
+**Safe by default:** a bare run never calls Claude and never costs money — it uses
+an offline mock. You must pass `--real` to make an actual (paid) API call.
 
-# Real run against the sample data (needs your API key in .env):
+```bash
+# MOCK (default) — fake categorization, runs the full pipeline offline, free:
 python src/categorize.py
 
-# Your own export:
-python src/categorize.py path/to/your_statement.xlsx
+# Parse + print only, no categorization (free):
+python src/categorize.py --dry-run
+
+# REAL Claude call — needs your API key in .env, costs a fraction of a cent:
+python src/categorize.py --real
+
+# Your own export (add --real to actually categorize it):
+python src/categorize.py --real path/to/your_statement.xlsx
 ```
 
 Your statement file needs three columns: **Date, Description, Amount**
