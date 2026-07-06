@@ -6,3 +6,7 @@ python-dotenv
 
 # Reads .xlsx bank exports (Excel). CSV needs no extra library.
 openpyxl
+
+# Official Model Context Protocol SDK — lets us build the Stage 4 MCP server
+# (finance_memory_server.py) and use categorize.py as an MCP client of it.
+mcp

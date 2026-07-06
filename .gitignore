@@ -12,3 +12,6 @@ data/private/
 
 # Output files
 output/
+
+# Stage 4 — the finance-memory MCP server's SQLite database (generated at runtime)
+data/finance_memory.db

@@ -20,12 +20,19 @@ Concepts this file teaches:
     lets Claude consult the user's personal rules (rules.json) that it could not
     otherwise know. Tools = "Claude acts", not just "Claude answers". Note that
     tools alone do NOT make an agent — your code still drives the loop.
+  - MCP (Stage 4): with --store, this script becomes an MCP CLIENT of the
+    finance_memory_server.py server (see that file for the server side). That
+    server persists categorized runs in SQLite so spending questions can be
+    answered across statements and from other MCP clients (e.g. Claude
+    Desktop) — not just from this one process, the way lookup_category_rule
+    was confined to it.
 
 Run it (SAFE BY DEFAULT — no real call, no cost, unless you ask for it):
     python src/categorize.py               # MOCK: fake the model, free, no key
     python src/categorize.py --dry-run     # parse + print only, free, no key
     python src/categorize.py --real        # REAL Claude call (needs key, costs money)
     python src/categorize.py --real path/to/your.xlsx
+    python src/categorize.py --store       # also persist the result (Stage 4, opt-in)
 
 Mock vs real: they run the SAME pipeline — both read instructions.md and produce
 the same structured result. The ONLY difference is that --real asks Claude to
@@ -37,9 +44,11 @@ only --real exercises the model's actual judgment.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import csv
 import json
 import os
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -365,6 +374,38 @@ def categorize_mock(transactions: list[dict], instructions: str) -> Categorizati
 
 
 # ---------------------------------------------------------------------------
+# Step 3.5 — Stage 4: hand the result to the finance-memory MCP server.
+#
+# This is the flip side of Stage 3's tool use: there, CLAUDE called OUR
+# function. Here, THIS SCRIPT calls a function living in a separate server
+# process, over the MCP protocol. Concretely: launch finance_memory_server.py
+# as a subprocess, speak MCP to it over its stdin/stdout (that's what "stdio
+# transport" means — no host/port involved), and invoke its record_run tool.
+# Only runs when --store is passed (opt-in, same "safe by default" pattern as
+# --real): a bare run never writes to disk beyond what you already asked for.
+# ---------------------------------------------------------------------------
+
+async def store_run(source_file: str, result: CategorizationResult) -> None:
+    """Persist a categorized run via the Stage 4 MCP server (SQLite-backed)."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    server_path = Path(__file__).resolve().parent / "finance_memory_server.py"
+    # sys.executable, not a bare "python": launch the server with the SAME
+    # interpreter (and virtualenv) running this script.
+    params = StdioServerParameters(command=sys.executable, args=[str(server_path)])
+
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()  # the MCP handshake, required before any tool call
+            payload = [t.model_dump() for t in result.transactions]
+            response = await session.call_tool(
+                "record_run", {"source_file": source_file, "transactions": payload}
+            )
+            print(f"[STORE] {response.content[0].text}")
+
+
+# ---------------------------------------------------------------------------
 # Step 4 — Show the results.
 # ---------------------------------------------------------------------------
 
@@ -428,7 +469,18 @@ def main() -> None:
         action="store_true",
         help="Make the REAL Claude API call. Needs ANTHROPIC_API_KEY and costs money.",
     )
+    # Independent of the mode flags above, and opt-in like --real: pass it to
+    # ALSO persist the categorized result via the Stage 4 MCP server (SQLite).
+    # No flag, no write to disk beyond the mock/real run's normal console output.
+    parser.add_argument(
+        "--store",
+        action="store_true",
+        help="Persist the result via the Stage 4 finance-memory MCP server. Opt-in.",
+    )
     args = parser.parse_args()
+
+    if args.store and args.dry_run:
+        raise SystemExit("--store has nothing to persist with --dry-run (no categorization happens).")
 
     path = Path(args.file)
     if not path.exists():
@@ -455,6 +507,8 @@ def main() -> None:
         print("            Pass --real to have Claude decide the categories.\n")
         result = categorize_mock(transactions, instructions)
         print_summary(result)
+        if args.store:
+            asyncio.run(store_run(path.name, result))
         return
 
     if not os.getenv("ANTHROPIC_API_KEY"):
@@ -468,6 +522,8 @@ def main() -> None:
     print(f"[REAL CALL] Sending {len(transactions)} transactions to {MODEL}...")
     result = categorize(transactions, instructions)
     print_summary(result)
+    if args.store:
+        asyncio.run(store_run(path.name, result))
 
 
 if __name__ == "__main__":
